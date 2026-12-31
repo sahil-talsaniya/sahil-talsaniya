@@ -9,7 +9,7 @@ Python developer building data tools, AI systems, and open-source software.
 </p>
 
 <!-- STATS:START -->
-**Open source contributions**
+**Recent open source**
 
 - [`jus-a-dev/rag-retrieval-reranker-explorer`](https://github.com/jus-a-dev/rag-retrieval-reranker-explorer/pull/28) · Report provider errors returned in HTTP 200 replies *(open)*
 - [`plasmidpedia/plasmidpedia.github.io`](https://github.com/plasmidpedia/plasmidpedia.github.io/pull/253) · Split tests/test_annotate_page.py into subject files under tests/annotate_page/ *(merged)*
