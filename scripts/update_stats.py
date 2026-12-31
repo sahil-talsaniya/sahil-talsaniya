@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch GitHub profile statistics and update SVG cards and README.md."""
+"""Fetch GitHub profile statistics and render a minimal Bento dashboard."""
 
 from __future__ import annotations
 
@@ -88,6 +88,12 @@ query($login: String!) {
       restrictedContributionsCount
       contributionCalendar {
         totalContributions
+        weeks {
+          contributionDays {
+            date
+            contributionCount
+          }
+        }
       }
     }
     pullRequests(first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
@@ -125,6 +131,34 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
 """
 
 
+def compute_streaks(weeks: list[dict[str, Any]]) -> tuple[int, int]:
+    days = [day for week in weeks for day in week["contributionDays"]]
+    days.sort(key=lambda d: d["date"])
+
+    best = 0
+    running = 0
+    for day in days:
+        if day["contributionCount"] > 0:
+            running += 1
+            best = max(best, running)
+        else:
+            running = 0
+
+    today_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    past_or_today = [d for d in days if d["date"] <= today_str]
+    current = 0
+    if past_or_today:
+        idx = len(past_or_today) - 1
+        # Allow today to be 0 if yesterday had contributions
+        if past_or_today[idx]["contributionCount"] == 0 and idx > 0:
+            idx -= 1
+        while idx >= 0 and past_or_today[idx]["contributionCount"] > 0:
+            current += 1
+            idx -= 1
+
+    return current, best
+
+
 def collect_stats(username: str, token: str) -> dict[str, Any]:
     base = graphql_request(BASE_QUERY, {"login": username}, token)["user"]
     created_year = int(base["createdAt"][:4])
@@ -135,7 +169,6 @@ def collect_stats(username: str, token: str) -> dict[str, Any]:
     all_time_prs = 0
     all_time_issues = 0
     all_time_reviews = 0
-    all_time_restricted = 0
 
     for year in range(created_year, current_year + 1):
         yr_data = graphql_request(
@@ -152,7 +185,6 @@ def collect_stats(username: str, token: str) -> dict[str, Any]:
         all_time_prs += yr_data["totalPullRequestContributions"]
         all_time_issues += yr_data["totalIssueContributions"]
         all_time_reviews += yr_data["totalPullRequestReviewContributions"]
-        all_time_restricted += yr_data["restrictedContributionsCount"]
 
     repos = base["repositories"]["nodes"]
     own_repos = [r for r in repos if not r["isFork"]]
@@ -165,7 +197,7 @@ def collect_stats(username: str, token: str) -> dict[str, Any]:
     for repo in own_repos:
         for edge in repo["languages"]["edges"]:
             name = edge["node"]["name"]
-            color = edge["node"]["color"] or "#70a5fd"
+            color = edge["node"]["color"] or "#58a6ff"
             if name not in lang_totals:
                 lang_totals[name] = {"size": 0, "color": color}
             lang_totals[name]["size"] += edge["size"]
@@ -191,13 +223,16 @@ def collect_stats(username: str, token: str) -> dict[str, Any]:
         if not p["repository"]["nameWithOwner"].lower().startswith(f"{username.lower()}/")
     ]
 
-    last_year = base["contributionsCollection"]
-    created_date = base["createdAt"][:10]
+    calendar = base["contributionsCollection"]["contributionCalendar"]
+    weeks = calendar["weeks"]
+    current_streak, best_streak = compute_streaks(weeks)
+
+    created_dt = dt.datetime.strptime(base["createdAt"][:10], "%Y-%m-%d")
 
     return {
         "login": base["login"],
         "name": base["name"] or base["login"],
-        "created_date": created_date,
+        "created_label": created_dt.strftime("%b %Y"),
         "followers": base["followers"]["totalCount"],
         "following": base["following"]["totalCount"],
         "public_repos_total": base["repositories"]["totalCount"],
@@ -205,196 +240,210 @@ def collect_stats(username: str, token: str) -> dict[str, Any]:
         "fork_repos_count": len(fork_repos),
         "total_stars": total_stars,
         "total_forks": total_forks,
-        "last_year_contributions": last_year["contributionCalendar"]["totalContributions"],
+        "last_year_contributions": calendar["totalContributions"],
         "all_time_contributions": all_time_contributions,
         "all_time_commits": all_time_commits,
-        "all_time_restricted": all_time_restricted,
         "pr_total": base["pullRequests"]["totalCount"],
         "pr_merged": merged_prs,
         "pr_open": open_prs,
         "issues_total": base["issues"]["totalCount"],
         "pr_reviews_all_time": all_time_reviews,
+        "current_streak": current_streak,
+        "best_streak": best_streak,
+        "weeks": weeks,
         "languages": sorted_langs,
-        "own_repos": sorted(own_repos, key=lambda r: r["pushedAt"] or "", reverse=True),
+        "own_repos": [
+            r for r in sorted(own_repos, key=lambda r: r["pushedAt"] or "", reverse=True)
+            if r["name"].lower() != username.lower()
+        ],
         "external_prs": external_prs,
     }
 
 
-def render_stats_svg(stats: dict[str, Any]) -> str:
-    rows = [
-        ("Total Contributions (All-Time)", str(stats["all_time_contributions"])),
-        ("Contributions (Last 12 Months)", str(stats["last_year_contributions"])),
-        ("Public Commit Contributions", str(stats["all_time_commits"])),
+def heatmap_color(count: int, max_count: int) -> str:
+    if count <= 0:
+        return "#1c2128"
+    ratio = count / max(max_count, 1)
+    if ratio <= 0.25:
+        return "#0e4429"
+    if ratio <= 0.50:
+        return "#006d32"
+    if ratio <= 0.75:
+        return "#26a641"
+    return "#39d353"
+
+
+def render_dashboard_svg(stats: dict[str, Any]) -> str:
+    updated_label = dt.datetime.now(dt.timezone.utc).strftime("%b %d, %Y")
+    header_left = html.escape(f"{stats['name']}  ·  @{stats['login']}")
+    header_right = html.escape(f"Joined {stats['created_label']}  ·  Updated {updated_label}")
+
+    kpis = [
+        (
+            "Contributions",
+            str(stats["all_time_contributions"]),
+            f"{stats['last_year_contributions']} past year · {stats['current_streak']}d streak",
+        ),
         (
             "Pull Requests",
-            f"{stats['pr_total']} ({stats['pr_merged']} merged, {stats['pr_open']} open)",
+            str(stats["pr_total"]),
+            f"{stats['pr_merged']} merged · {stats['pr_open']} open",
         ),
-        ("Issues Opened", str(stats["issues_total"])),
         (
-            "Public Repositories",
-            f"{stats['public_repos_total']} ({stats['own_repos_count']} own, {stats['fork_repos_count']} forks)",
+            "Repositories",
+            str(stats["public_repos_total"]),
+            f"{stats['own_repos_count']} own · {stats['fork_repos_count']} forks",
         ),
-        ("Stars Earned / Forks", f"{stats['total_stars']} / {stats['total_forks']}"),
-        ("Followers / Following", f"{stats['followers']} / {stats['following']}"),
+        (
+            "Followers",
+            str(stats["followers"]),
+            f"{stats['total_stars']} star · {stats['total_forks']} forks · {stats['following']} following",
+        ),
     ]
 
-    row_svg = []
-    start_y = 66
-    step_y = 20
-    for idx, (label, value) in enumerate(rows):
-        y = start_y + idx * step_y
-        row_svg.append(
-            f'<text x="24" y="{y}" class="label">{html.escape(label)}</text>'
-            f'<text x="471" y="{y}" text-anchor="end" class="value">{html.escape(value)}</text>'
+    kpi_svg = []
+    for idx, (label, val, sub) in enumerate(kpis):
+        x = 24 + idx * 202
+        kpi_svg.append(
+            f'<rect x="{x}" y="58" width="188" height="78" rx="8" fill="#161b22" stroke="#262c36"/>'
+            f'<text x="{x + 16}" y="81" class="k-label">{html.escape(label)}</text>'
+            f'<text x="{x + 16}" y="109" class="k-val">{html.escape(val)}</text>'
+            f'<text x="{x + 16}" y="126" class="k-sub">{html.escape(sub)}</text>'
         )
 
-    title = html.escape(f"{stats['name']} - GitHub Stats")
-    member_since = html.escape(f"Member since {stats['created_date']}")
-    rows_joined = "\n  ".join(row_svg)
+    # 32-week minimal heatmap
+    recent_weeks = stats["weeks"][-32:]
+    max_day = max(
+        (d["contributionCount"] for w in recent_weeks for d in w["contributionDays"]),
+        default=1,
+    )
+    heat_cells = []
+    for w_idx, week in enumerate(recent_weeks):
+        cx = 44 + w_idx * 14
+        for d_idx, day in enumerate(week["contributionDays"]):
+            cy = 192 + d_idx * 14
+            fill = heatmap_color(day["contributionCount"], max_day)
+            heat_cells.append(
+                f'<rect x="{cx}" y="{cy}" width="11" height="11" rx="2.5" fill="{fill}"/>'
+            )
 
-    return f"""<svg width="495" height="230" viewBox="0 0 495 230" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{title}">
-  <style>
-    .title {{ font: 600 17px 'Segoe UI', Ubuntu, Sans-Serif; fill: #70a5fd; }}
-    .sub {{ font: 400 11px 'Segoe UI', Ubuntu, Sans-Serif; fill: #565f89; }}
-    .label {{ font: 500 13px 'Segoe UI', Ubuntu, Sans-Serif; fill: #a9b1d6; }}
-    .value {{ font: 700 13px 'Segoe UI', Ubuntu, Sans-Serif; fill: #38bdae; }}
-  </style>
-  <rect x="0.5" y="0.5" width="494" height="229" rx="6" fill="#1a1b27" stroke="#2f354d"/>
-  <text x="24" y="34" class="title">{title}</text>
-  <text x="471" y="34" text-anchor="end" class="sub">{member_since}</text>
-  <line x1="24" y1="45" x2="471" y2="45" stroke="#2f354d" stroke-width="1"/>
-  {rows_joined}
-</svg>
-"""
+    legend_colors = ["#1c2128", "#0e4429", "#006d32", "#26a641", "#39d353"]
+    legend_cells = []
+    for i, c in enumerate(legend_colors):
+        lx = 398 + i * 12
+        legend_cells.append(
+            f'<rect x="{lx}" y="299" width="9" height="9" rx="2" fill="{c}"/>'
+        )
 
-
-def render_langs_svg(stats: dict[str, Any]) -> str:
-    langs = stats["languages"][:6]
-    bar_width = 372
-    bar_x = 24
-    bar_y = 60
-
+    # Language bar & list (omit < 0.1% noise for minimal layout)
+    langs = [lang for lang in stats["languages"] if lang["pct"] >= 0.1][:4]
+    if not langs:
+        langs = stats["languages"][:4]
+    bar_x = 546
+    bar_y = 194
+    bar_w = 254
     segments = []
-    cursor_x = float(bar_x)
+    cursor = float(bar_x)
     for lang in langs:
-        seg_w = (lang["pct"] / 100.0) * bar_width
-        if seg_w < 1.5 and lang["pct"] > 0:
-            seg_w = 1.5
-        segments.append(
-            f'<rect x="{cursor_x:.2f}" y="{bar_y}" width="{seg_w:.2f}" height="10" fill="{html.escape(lang["color"])}"/>'
-        )
-        cursor_x += seg_w
+        seg_w = (lang["pct"] / 100.0) * bar_w
+        if seg_w > 0:
+            segments.append(
+                f'<rect x="{cursor:.2f}" y="{bar_y}" width="{seg_w:.2f}" height="7" fill="{html.escape(lang["color"])}"/>'
+            )
+            cursor += seg_w
 
-    legend_items = []
+    lang_rows = []
     for idx, lang in enumerate(langs):
-        col = idx % 2
-        row = idx // 2
-        x = 24 + col * 192
-        y = 104 + row * 34
+        ly = 228 + idx * 24
+        color = html.escape(lang["color"])
         name = html.escape(lang["name"])
         pct = f"{lang['pct']:.1f}%"
-        color = html.escape(lang["color"])
-        legend_items.append(
-            f'<circle cx="{x + 5}" cy="{y - 4}" r="5" fill="{color}"/>'
-            f'<text x="{x + 16}" y="{y}" class="lang">{name}</text>'
-            f'<text x="{x + 174}" y="{y}" text-anchor="end" class="pct">{pct}</text>'
+        lang_rows.append(
+            f'<circle cx="551" cy="{ly - 4}" r="4" fill="{color}"/>'
+            f'<text x="563" y="{ly}" class="l-name">{name}</text>'
+            f'<text x="800" y="{ly}" text-anchor="end" class="l-pct">{pct}</text>'
         )
 
-    if not langs:
-        legend_items.append(
-            '<text x="24" y="108" class="lang">No language data yet</text>'
-        )
+    activity_meta = html.escape(
+        f"{stats['all_time_commits']} public commits · {stats['issues_total']} issues"
+    )
+    streak_meta = html.escape(
+        f"Current streak {stats['current_streak']}d · Best {stats['best_streak']}d"
+    )
 
-    segments_joined = "\n    ".join(segments)
-    legend_joined = "\n  ".join(legend_items)
-
-    return f"""<svg width="420" height="230" viewBox="0 0 420 230" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Top Languages">
+    return f"""<svg width="842" height="346" viewBox="0 0 842 346" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sahil Talsaniya GitHub Dashboard">
   <style>
-    .title {{ font: 600 17px 'Segoe UI', Ubuntu, Sans-Serif; fill: #70a5fd; }}
-    .sub {{ font: 400 11px 'Segoe UI', Ubuntu, Sans-Serif; fill: #565f89; }}
-    .lang {{ font: 500 13px 'Segoe UI', Ubuntu, Sans-Serif; fill: #a9b1d6; }}
-    .pct {{ font: 700 13px 'Segoe UI', Ubuntu, Sans-Serif; fill: #bf91f3; }}
+    .h-left {{ font: 600 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e6edf3; letter-spacing: 0.2px; }}
+    .h-right {{ font: 400 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #7d8590; }}
+    .k-label {{ font: 500 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #8b949e; }}
+    .k-val {{ font: 700 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #f0f6fc; }}
+    .k-sub {{ font: 400 10.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #7d8590; }}
+    .p-title {{ font: 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e6edf3; }}
+    .p-meta {{ font: 400 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #7d8590; }}
+    .l-name {{ font: 500 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #c9d1d9; }}
+    .l-pct {{ font: 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #8b949e; }}
   </style>
   <defs>
-    <clipPath id="lang-bar-clip">
-      <rect x="{bar_x}" y="{bar_y}" width="{bar_width}" height="10" rx="5"/>
+    <clipPath id="bar-clip">
+      <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="7" rx="3.5"/>
     </clipPath>
   </defs>
-  <rect x="0.5" y="0.5" width="419" height="229" rx="6" fill="#1a1b27" stroke="#2f354d"/>
-  <text x="24" y="34" class="title">Top Languages</text>
-  <text x="396" y="34" text-anchor="end" class="sub">Own public repos</text>
-  <line x1="24" y1="45" x2="396" y2="45" stroke="#2f354d" stroke-width="1"/>
-  <rect x="{bar_x}" y="{bar_y}" width="{bar_width}" height="10" rx="5" fill="#2f354d"/>
-  <g clip-path="url(#lang-bar-clip)">
-    {segments_joined}
+
+  <rect x="0.5" y="0.5" width="841" height="345" rx="12" fill="#0d1117" stroke="#21262d"/>
+
+  <text x="24" y="37" class="h-left">{header_left}</text>
+  <text x="818" y="37" text-anchor="end" class="h-right">{header_right}</text>
+
+  {"".join(kpi_svg)}
+
+  <rect x="24" y="150" width="490" height="172" rx="8" fill="#161b22" stroke="#262c36"/>
+  <text x="44" y="175" class="p-title">Activity</text>
+  <text x="494" y="175" text-anchor="end" class="p-meta">{activity_meta}</text>
+  {"".join(heat_cells)}
+  <text x="44" y="307" class="p-meta">{streak_meta}</text>
+  <text x="392" y="307" text-anchor="end" class="p-meta">Less</text>
+  {"".join(legend_cells)}
+  <text x="494" y="307" text-anchor="end" class="p-meta">More</text>
+
+  <rect x="528" y="150" width="290" height="172" rx="8" fill="#161b22" stroke="#262c36"/>
+  <text x="546" y="175" class="p-title">Languages</text>
+  <text x="800" y="175" text-anchor="end" class="p-meta">Own public repos</text>
+  <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="7" rx="3.5" fill="#21262d"/>
+  <g clip-path="url(#bar-clip)">
+    {"".join(segments)}
   </g>
-  {legend_joined}
+  {"".join(lang_rows)}
 </svg>
 """
 
 
 def render_stats_markdown(stats: dict[str, Any]) -> str:
-    updated_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    top_langs_inline = ", ".join(
-        f"{lang['name']} ({lang['pct']:.1f}%)" for lang in stats["languages"][:5]
-    ) or "N/A"
-
-    lines = [
-        "### All GitHub stats",
-        "",
-        "| Metric | Value |",
-        "| --- | --- |",
-        f"| Contributions (all-time) | {stats['all_time_contributions']} |",
-        f"| Contributions (last 12 months) | {stats['last_year_contributions']} |",
-        f"| Public commit contributions | {stats['all_time_commits']} |",
-        f"| Pull requests | {stats['pr_total']} total ({stats['pr_merged']} merged, {stats['pr_open']} open) |",
-        f"| Issues opened | {stats['issues_total']} |",
-        f"| Public repositories | {stats['public_repos_total']} ({stats['own_repos_count']} own, {stats['fork_repos_count']} forks) |",
-        f"| Total stars / forks | {stats['total_stars']} / {stats['total_forks']} |",
-        f"| Followers / following | {stats['followers']} / {stats['following']} |",
-        f"| Top languages (own public repos) | {top_langs_inline} |",
-        f"| GitHub member since | {stats['created_date']} |",
-        "",
-        "### Open-source pull requests",
-        "",
-        "| Repository | Pull request | Status |",
-        "| --- | --- | --- |",
-    ]
-
-    for pr in stats["external_prs"][:10]:
+    lines = ["**Open source contributions**", ""]
+    for pr in stats["external_prs"][:6]:
         repo_name = pr["repository"]["nameWithOwner"]
-        title = pr["title"].replace("|", "\\|")
+        title = pr["title"]
         url = pr["url"]
-        state = pr["state"].title()
-        lines.append(f"| `{repo_name}` | [{title}]({url}) | {state} |")
+        state = pr["state"].lower()
+        lines.append(f"- [`{repo_name}`]({url}) · {title} *({state})*")
 
     if not stats["external_prs"]:
-        lines.append("| - | No external pull requests yet | - |")
+        lines.append("- No external pull requests yet.")
 
-    lines.extend(
-        [
-            "",
-            "### Public original repositories",
-            "",
-            "| Repository | Language | Stars | Forks |",
-            "| --- | --- | --- | --- |",
-        ]
-    )
+    if stats["own_repos"]:
+        lines.extend(["", "**Projects**", ""])
+        for repo in stats["own_repos"][:5]:
+            name = repo["name"]
+            url = repo["url"]
+            lang = (repo["primaryLanguage"] or {}).get("name") or "Code"
+            stars = repo["stargazerCount"]
+            forks = repo["forkCount"]
+            meta_parts = [lang]
+            if stars:
+                meta_parts.append(f"{stars} star{'s' if stars != 1 else ''}")
+            if forks:
+                meta_parts.append(f"{forks} fork{'s' if forks != 1 else ''}")
+            lines.append(f"- [{name}]({url}) · {' · '.join(meta_parts)}")
 
-    for repo in stats["own_repos"]:
-        name = repo["name"]
-        url = repo["url"]
-        lang = (repo["primaryLanguage"] or {}).get("name") or "-"
-        stars = repo["stargazerCount"]
-        forks = repo["forkCount"]
-        lines.append(f"| [{name}]({url}) | {lang} | {stars} | {forks} |")
-
-    lines.extend(
-        [
-            "",
-            f"<sub>Last updated automatically on {updated_at}.</sub>",
-        ]
-    )
     return "\n".join(lines)
 
 
@@ -415,10 +464,11 @@ def main() -> None:
     token = get_token()
     stats = collect_stats(USERNAME, token)
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    (ASSETS_DIR / "github-stats.svg").write_text(render_stats_svg(stats), encoding="utf-8")
-    (ASSETS_DIR / "top-langs.svg").write_text(render_langs_svg(stats), encoding="utf-8")
+    (ASSETS_DIR / "profile-dashboard.svg").write_text(
+        render_dashboard_svg(stats), encoding="utf-8"
+    )
     update_readme(render_stats_markdown(stats))
-    print(f"Updated profile stats for {USERNAME}")
+    print(f"Updated minimal profile dashboard for {USERNAME}")
 
 
 if __name__ == "__main__":
