@@ -2,8 +2,17 @@
 
 Python developer working on data tooling, RAG systems, and open-source software.
 
-<p>
-  <img src="./assets/profile-dashboard.svg" alt="Sahil Talsaniya GitHub Dashboard" width="100%" />
+<p align="center">
+  <img src="./assets/overview.svg" alt="GitHub Overview" />
+</p>
+
+<p align="center">
+  <img src="./assets/activity.svg" alt="GitHub Contribution Activity" />
+</p>
+
+<p align="center">
+  <img src="./assets/pull-requests.svg" alt="Pull Requests Summary" />
+  <img src="./assets/languages.svg" alt="Top Languages" />
 </p>
 
 <!-- STATS:START -->
