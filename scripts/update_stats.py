@@ -345,7 +345,7 @@ def render_kpi_cards(stats: dict[str, Any]) -> str:
 
     out = []
     for idx, (label, value, sub) in enumerate(cards):
-        x = 24 + idx * 208
+        x = 24 + idx * 212
         y = 74
         accent, badge_bg, icon_svg = icons[idx]
         out.append(
