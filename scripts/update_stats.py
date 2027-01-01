@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -24,7 +25,13 @@ def slugify(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]+", "-", name).strip("-")
 
 
-def render_profile_block(data: dict[str, Any]) -> str:
+def short_hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+
+
+def render_profile_block(
+    data: dict[str, Any], hashes: dict[str, str]
+) -> str:
     login = data["login"]
     search_all = (
         f"https://github.com/search?q=is%3Apr+author%3A{urllib.parse.quote(login)}"
@@ -35,10 +42,13 @@ def render_profile_block(data: dict[str, Any]) -> str:
         f"{data['merged']} merged, {data['open']} open, {data['closed']} closed"
     )
 
+    prs_dark_v = hashes["prs-dark.svg"]
+    prs_light_v = hashes["prs-light.svg"]
+
     lines = [
         f'<a href="{search_all}"><picture>'
-        '<source media="(prefers-color-scheme: dark)" srcset="assets/prs-dark.svg">'
-        f'<img src="assets/prs-light.svg" alt="{alt_summary}"></picture></a>',
+        f'<source media="(prefers-color-scheme: dark)" srcset="assets/prs-dark.svg?v={prs_dark_v}">'
+        f'<img src="assets/prs-light.svg?v={prs_light_v}" alt="{alt_summary}"></picture></a>',
         "",
         "### Open source contributions",
         "",
@@ -58,10 +68,12 @@ def render_profile_block(data: dict[str, Any]) -> str:
         if repo["closed"]:
             parts.append(f"{repo['closed']} closed")
         alt = f"{repo['name']}: {', '.join(parts)}"
+        dark_v = hashes[f"orgs/{slug}-dark.svg"]
+        light_v = hashes[f"orgs/{slug}-light.svg"]
         lines.append(
             f'<a href="{href}"><picture>'
-            f'<source media="(prefers-color-scheme: dark)" srcset="assets/orgs/{slug}-dark.svg">'
-            f'<img src="assets/orgs/{slug}-light.svg" width="165" alt="{alt}"></picture></a>'
+            f'<source media="(prefers-color-scheme: dark)" srcset="assets/orgs/{slug}-dark.svg?v={dark_v}">'
+            f'<img src="assets/orgs/{slug}-light.svg?v={light_v}" width="165" alt="{alt}"></picture></a>'
         )
 
     return "\n".join(lines)
@@ -81,6 +93,7 @@ def update_readme(profile_block: str) -> None:
 
 def main() -> None:
     data = collect_pr_profile(USERNAME)
+    hashes: dict[str, str] = {}
 
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     if ORGS_DIR.exists():
@@ -88,18 +101,20 @@ def main() -> None:
     ORGS_DIR.mkdir(parents=True, exist_ok=True)
 
     for mode in ("light", "dark"):
-        (ASSETS_DIR / f"prs-{mode}.svg").write_text(
-            render_pr_waffle_svg(data, mode), encoding="utf-8"
-        )
+        filename = f"prs-{mode}.svg"
+        svg = render_pr_waffle_svg(data, mode)
+        (ASSETS_DIR / filename).write_text(svg, encoding="utf-8")
+        hashes[filename] = short_hash(svg)
 
     for idx, repo in enumerate(data["repos"]):
         slug = slugify(repo["name_with_owner"])
         for mode in ("light", "dark"):
-            (ORGS_DIR / f"{slug}-{mode}.svg").write_text(
-                render_org_badge_svg(repo, mode, idx), encoding="utf-8"
-            )
+            filename = f"{slug}-{mode}.svg"
+            svg = render_org_badge_svg(repo, mode, idx)
+            (ORGS_DIR / filename).write_text(svg, encoding="utf-8")
+            hashes[f"orgs/{filename}"] = short_hash(svg)
 
-    update_readme(render_profile_block(data))
+    update_readme(render_profile_block(data, hashes))
     print(f"Generated PR waffle + {len(data['repos'])} contribution badges for {USERNAME}")
 
 
