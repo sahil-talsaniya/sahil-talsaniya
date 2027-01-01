@@ -1,62 +1,106 @@
 #!/usr/bin/env python3
-"""Generate modular GitHub profile SVG components and update README.md."""
+"""Generate PR summary and contribution badge SVGs and update README.md."""
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from components import (
-    render_activity_card,
-    render_languages_card,
-    render_overview_card,
-    render_pr_summary_card,
-)
-from github_data import collect_stats, get_token
+from components import render_org_badge_svg, render_pr_waffle_svg
+from github_data import collect_pr_profile
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT / "assets"
+ORGS_DIR = ASSETS_DIR / "orgs"
 README_PATH = ROOT / "README.md"
 USERNAME = os.environ.get("GITHUB_USERNAME", "sahil-talsaniya")
 
 
-def render_repo_links(stats: dict[str, Any]) -> str:
-    links = [f"[{r['name']}]({r['url']})" for r in stats["own_repos"][:5]]
-    if not links:
-        return ""
-    return "**Repositories:** " + " · ".join(links)
+def slugify(name: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]+", "-", name).strip("-")
 
 
-def update_readme(repo_links: str) -> None:
+def render_profile_block(data: dict[str, Any]) -> str:
+    login = data["login"]
+    search_all = (
+        f"https://github.com/search?q=is%3Apr+author%3A{urllib.parse.quote(login)}"
+        f"+-user%3A{urllib.parse.quote(login)}&type=pullrequests"
+    )
+    alt_summary = (
+        f"{data['total']} pull requests: "
+        f"{data['merged']} merged, {data['open']} open, {data['closed']} closed"
+    )
+
+    lines = [
+        f'<a href="{search_all}"><picture>'
+        '<source media="(prefers-color-scheme: dark)" srcset="assets/prs-dark.svg">'
+        f'<img src="assets/prs-light.svg" alt="{alt_summary}"></picture></a>',
+        "",
+        "### Open source contributions",
+        "",
+    ]
+
+    for repo in data["repos"]:
+        slug = slugify(repo["name_with_owner"])
+        q = urllib.parse.quote(
+            f"is:pr author:{login} repo:{repo['name_with_owner']}", safe=":"
+        )
+        href = f"https://github.com/search?q={q}&type=pullrequests"
+        parts = []
+        if repo["merged"]:
+            parts.append(f"{repo['merged']} merged")
+        if repo["open"]:
+            parts.append(f"{repo['open']} open")
+        if repo["closed"]:
+            parts.append(f"{repo['closed']} closed")
+        alt = f"{repo['name']}: {', '.join(parts)}"
+        lines.append(
+            f'<a href="{href}"><picture>'
+            f'<source media="(prefers-color-scheme: dark)" srcset="assets/orgs/{slug}-dark.svg">'
+            f'<img src="assets/orgs/{slug}-light.svg" width="165" alt="{alt}"></picture></a>'
+        )
+
+    return "\n".join(lines)
+
+
+def update_readme(profile_block: str) -> None:
     content = README_PATH.read_text(encoding="utf-8")
     pattern = re.compile(
-        r"<!-- STATS:START -->.*?<!-- STATS:END -->",
+        r"<!-- profile:start -->.*?<!-- profile:end -->",
         re.DOTALL,
     )
-    replacement = f"<!-- STATS:START -->\n{repo_links}\n<!-- STATS:END -->"
+    replacement = f"<!-- profile:start -->\n\n{profile_block}\n\n<!-- profile:end -->"
     if not pattern.search(content):
-        raise RuntimeError("Could not find <!-- STATS:START --> ... <!-- STATS:END --> markers in README.md")
+        raise RuntimeError("Could not find <!-- profile:start --> ... <!-- profile:end --> markers in README.md")
     README_PATH.write_text(pattern.sub(replacement, content, count=1), encoding="utf-8")
 
 
 def main() -> None:
-    token = get_token()
-    stats = collect_stats(USERNAME, token)
+    data = collect_pr_profile(USERNAME)
 
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    components = {
-        "overview.svg": render_overview_card(stats),
-        "activity.svg": render_activity_card(stats),
-        "pull-requests.svg": render_pr_summary_card(stats),
-        "languages.svg": render_languages_card(stats),
-    }
-    for filename, svg in components.items():
-        (ASSETS_DIR / filename).write_text(svg, encoding="utf-8")
+    if ORGS_DIR.exists():
+        shutil.rmtree(ORGS_DIR)
+    ORGS_DIR.mkdir(parents=True, exist_ok=True)
 
-    update_readme(render_repo_links(stats))
-    print(f"Generated {len(components)} profile components for {USERNAME}")
+    for mode in ("light", "dark"):
+        (ASSETS_DIR / f"prs-{mode}.svg").write_text(
+            render_pr_waffle_svg(data, mode), encoding="utf-8"
+        )
+
+    for idx, repo in enumerate(data["repos"]):
+        slug = slugify(repo["name_with_owner"])
+        for mode in ("light", "dark"):
+            (ORGS_DIR / f"{slug}-{mode}.svg").write_text(
+                render_org_badge_svg(repo, mode, idx), encoding="utf-8"
+            )
+
+    update_readme(render_profile_block(data))
+    print(f"Generated PR waffle + {len(data['repos'])} contribution badges for {USERNAME}")
 
 
 if __name__ == "__main__":

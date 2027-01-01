@@ -1,74 +1,37 @@
-"""GitHub GraphQL data fetching and aggregation for profile components."""
+"""GitHub GraphQL data fetching and PR aggregation for profile UI."""
 
 from __future__ import annotations
 
-import datetime as dt
+import base64
 import json
 import os
 import subprocess
 import urllib.request
+from collections import OrderedDict
 from typing import Any
 
 GRAPHQL_URL = "https://api.github.com/graphql"
 
-BASE_QUERY = """
-query($login: String!) {
+PR_QUERY = """
+query($login: String!, $cursor: String) {
   user(login: $login) {
     login
     name
-    createdAt
-    followers { totalCount }
-    following { totalCount }
-    repositories(first: 100, privacy: PUBLIC, ownerAffiliations: OWNER) {
-      totalCount
-      nodes {
-        name
-        url
-        isFork
-        stargazerCount
-        forkCount
-        pushedAt
-        primaryLanguage { name }
-        languages(first: 10, orderBy: {field: SIZE, direction: DESC}) {
-          edges {
-            size
-            node { name color }
-          }
-        }
+    pullRequests(first: 100, after: $cursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo {
+        hasNextPage
+        endCursor
       }
-    }
-    contributionsCollection {
-      contributionCalendar {
-        totalContributions
-        weeks {
-          contributionDays {
-            date
-            contributionCount
-          }
-        }
-      }
-    }
-    pullRequests(first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
-      totalCount
       nodes {
         state
-        repository { nameWithOwner }
-      }
-    }
-    issues {
-      totalCount
-    }
-  }
-}
-"""
-
-YEARLY_QUERY = """
-query($login: String!, $from: DateTime!, $to: DateTime!) {
-  user(login: $login) {
-    contributionsCollection(from: $from, to: $to) {
-      totalCommitContributions
-      contributionCalendar {
-        totalContributions
+        repository {
+          name
+          nameWithOwner
+          owner {
+            login
+            avatarUrl(size: 64)
+          }
+        }
       }
     }
   }
@@ -110,121 +73,95 @@ def graphql_request(query: str, variables: dict[str, Any], token: str) -> dict[s
     return data["data"]
 
 
-def compute_streaks(weeks: list[dict[str, Any]]) -> tuple[int, int]:
-    """Return (current_streak_days, best_streak_days) from calendar weeks."""
-    days = [day for week in weeks for day in week["contributionDays"]]
-    days.sort(key=lambda d: d["date"])
+def fetch_avatar_data_uri(url: str) -> str:
+    """Download an avatar image and return a base64 data URI for inline SVG use."""
+    req = urllib.request.Request(url, headers={"User-Agent": "profile-stats-updater"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        content_type = resp.headers.get("Content-Type", "image/png").split(";")[0]
+        raw = resp.read()
+    encoded = base64.b64encode(raw).decode("ascii")
+    return f"data:{content_type};base64,{encoded}"
 
-    best = 0
-    running = 0
-    for day in days:
-        if day["contributionCount"] > 0:
-            running += 1
-            best = max(best, running)
+
+def collect_pr_profile(username: str) -> dict[str, Any]:
+    """Fetch all external pull requests grouped by repository."""
+    token = get_token()
+    cursor: str | None = None
+    all_nodes: list[dict[str, Any]] = []
+    display_name = username
+
+    while True:
+        user_data = graphql_request(
+            PR_QUERY, {"login": username, "cursor": cursor}, token
+        )["user"]
+        display_name = user_data["name"] or user_data["login"]
+        pr_conn = user_data["pullRequests"]
+        all_nodes.extend(pr_conn["nodes"])
+        if not pr_conn["pageInfo"]["hasNextPage"]:
+            break
+        cursor = pr_conn["pageInfo"]["endCursor"]
+
+    external = [
+        node
+        for node in all_nodes
+        if node["repository"]["owner"]["login"].lower() != username.lower()
+    ]
+
+    merged_total = sum(1 for n in external if n["state"] == "MERGED")
+    open_total = sum(1 for n in external if n["state"] == "OPEN")
+    closed_total = sum(1 for n in external if n["state"] == "CLOSED")
+
+    by_repo: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    for node in external:
+        repo = node["repository"]
+        full_name = repo["nameWithOwner"]
+        if full_name not in by_repo:
+            label = repo["name"]
+            if label.endswith(".github.io"):
+                label = label[: -len(".github.io")]
+            by_repo[full_name] = {
+                "name": label,
+                "name_with_owner": full_name,
+                "owner": repo["owner"]["login"],
+                "avatar_url": repo["owner"]["avatarUrl"],
+                "merged": 0,
+                "open": 0,
+                "closed": 0,
+            }
+        state = node["state"]
+        if state == "MERGED":
+            by_repo[full_name]["merged"] += 1
+        elif state == "OPEN":
+            by_repo[full_name]["open"] += 1
         else:
-            running = 0
+            by_repo[full_name]["closed"] += 1
 
-    today_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    past_or_today = [d for d in days if d["date"] <= today_str]
-    current = 0
-    if past_or_today:
-        idx = len(past_or_today) - 1
-        if past_or_today[idx]["contributionCount"] == 0 and idx > 0:
-            idx -= 1
-        while idx >= 0 and past_or_today[idx]["contributionCount"] > 0:
-            current += 1
-            idx -= 1
-
-    return current, best
-
-
-def collect_stats(username: str, token: str) -> dict[str, Any]:
-    """Fetch profile metadata, contributions, PR summary, and languages."""
-    base = graphql_request(BASE_QUERY, {"login": username}, token)["user"]
-    created_year = int(base["createdAt"][:4])
-    current_year = dt.datetime.now(dt.timezone.utc).year
-
-    all_time_contributions = 0
-    all_time_commits = 0
-
-    for year in range(created_year, current_year + 1):
-        yr_data = graphql_request(
-            YEARLY_QUERY,
-            {
-                "login": username,
-                "from": f"{year}-01-01T00:00:00Z",
-                "to": f"{year}-12-31T23:59:59Z",
-            },
-            token,
-        )["user"]["contributionsCollection"]
-        all_time_contributions += yr_data["contributionCalendar"]["totalContributions"]
-        all_time_commits += yr_data["totalCommitContributions"]
-
-    repos = base["repositories"]["nodes"]
-    own_repos = [r for r in repos if not r["isFork"]]
-    fork_repos = [r for r in repos if r["isFork"]]
-
-    total_stars = sum(r["stargazerCount"] for r in repos)
-    total_forks = sum(r["forkCount"] for r in repos)
-
-    lang_totals: dict[str, dict[str, Any]] = {}
-    for repo in own_repos:
-        for edge in repo["languages"]["edges"]:
-            name = edge["node"]["name"]
-            color = edge["node"]["color"] or "#58a6ff"
-            if name not in lang_totals:
-                lang_totals[name] = {"size": 0, "color": color}
-            lang_totals[name]["size"] += edge["size"]
-
-    sorted_langs = sorted(
-        (
-            {"name": k, "size": v["size"], "color": v["color"]}
-            for k, v in lang_totals.items()
+    repos_list = sorted(
+        by_repo.values(),
+        key=lambda r: (
+            -(r["merged"] + r["open"] + r["closed"]),
+            -r["merged"],
+            -r["open"],
+            r["name"].lower(),
         ),
-        key=lambda item: item["size"],
-        reverse=True,
     )
-    total_lang_bytes = sum(item["size"] for item in sorted_langs) or 1
-    for item in sorted_langs:
-        item["pct"] = (item["size"] / total_lang_bytes) * 100.0
 
-    pr_nodes = base["pullRequests"]["nodes"]
-    merged_prs = sum(1 for p in pr_nodes if p["state"] == "MERGED")
-    open_prs = sum(1 for p in pr_nodes if p["state"] == "OPEN")
-    closed_prs = sum(1 for p in pr_nodes if p["state"] == "CLOSED")
-    pr_repos_count = len({p["repository"]["nameWithOwner"] for p in pr_nodes})
-
-    calendar = base["contributionsCollection"]["contributionCalendar"]
-    weeks = calendar["weeks"]
-    current_streak, best_streak = compute_streaks(weeks)
-    created_dt = dt.datetime.strptime(base["createdAt"][:10], "%Y-%m-%d")
+    avatar_cache: dict[str, str] = {}
+    for item in repos_list:
+        url = item["avatar_url"]
+        if url not in avatar_cache:
+            try:
+                avatar_cache[url] = fetch_avatar_data_uri(url)
+            except Exception:
+                avatar_cache[url] = ""
+        item["avatar_data_uri"] = avatar_cache[url]
 
     return {
-        "login": base["login"],
-        "name": base["name"] or base["login"],
-        "created_label": created_dt.strftime("%b %Y"),
-        "followers": base["followers"]["totalCount"],
-        "public_repos_total": base["repositories"]["totalCount"],
-        "own_repos_count": len(own_repos),
-        "fork_repos_count": len(fork_repos),
-        "total_stars": total_stars,
-        "total_forks": total_forks,
-        "last_year_contributions": calendar["totalContributions"],
-        "all_time_contributions": all_time_contributions,
-        "all_time_commits": all_time_commits,
-        "pr_total": base["pullRequests"]["totalCount"],
-        "pr_merged": merged_prs,
-        "pr_open": open_prs,
-        "pr_closed": closed_prs,
-        "pr_repos_count": pr_repos_count,
-        "issues_total": base["issues"]["totalCount"],
-        "current_streak": current_streak,
-        "best_streak": best_streak,
-        "weeks": weeks,
-        "languages": sorted_langs,
-        "own_repos": [
-            r
-            for r in sorted(own_repos, key=lambda r: r["pushedAt"] or "", reverse=True)
-            if r["name"].lower() != username.lower()
-        ],
+        "login": username,
+        "name": display_name,
+        "total": len(external),
+        "merged": merged_total,
+        "open": open_total,
+        "closed": closed_total,
+        "repos": repos_list,
     }
