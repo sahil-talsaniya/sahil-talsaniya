@@ -2,11 +2,11 @@
 
 <!-- profile:start -->
 
-<a href="https://github.com/search?q=is%3Apr+author%3Asahil-talsaniya+-user%3Asahil-talsaniya&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/prs-dark.svg?v=3af5b24a"><img src="assets/prs-light.svg?v=ff3bca64" alt="20 pull requests: 7 merged, 12 open, 1 closed"></picture></a>
+<a href="https://github.com/search?q=is%3Apr+author%3Asahil-talsaniya+-user%3Asahil-talsaniya&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/prs-dark.svg?v=66788473"><img src="assets/prs-light.svg?v=e034a3b4" alt="22 pull requests: 7 merged, 13 open, 2 closed"></picture></a>
 
 ### Open source contributions
 
-<a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:sympy%2Fsympy&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/sympy-sympy-dark.svg?v=884e4111"><img src="assets/orgs/sympy-sympy-light.svg?v=8f15fbb8" width="165" alt="sympy: 3 open"></picture></a>
+<a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:sympy%2Fsympy&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/sympy-sympy-dark.svg?v=7e64345c"><img src="assets/orgs/sympy-sympy-light.svg?v=b9afb8d9" width="165" alt="sympy: 4 open"></picture></a>
 <a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:floci-io%2Ffloci&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/floci-io-floci-dark.svg?v=a0ef22c3"><img src="assets/orgs/floci-io-floci-light.svg?v=3fa0f389" width="165" alt="floci: 2 merged"></picture></a>
 <a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:NousResearch%2Fhermes-agent&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/NousResearch-hermes-agent-dark.svg?v=05df31ae"><img src="assets/orgs/NousResearch-hermes-agent-light.svg?v=2ef85808" width="165" alt="hermes-agent: 2 open"></picture></a>
 <a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:srpadmanabhuni%2Fagentest&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/srpadmanabhuni-agentest-dark.svg?v=ea3b6cf1"><img src="assets/orgs/srpadmanabhuni-agentest-light.svg?v=7b18b750" width="165" alt="agentest: 1 merged"></picture></a>
@@ -22,5 +22,6 @@
 <a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:sherlock-project%2Fsherlock&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/sherlock-project-sherlock-dark.svg?v=eabe630a"><img src="assets/orgs/sherlock-project-sherlock-light.svg?v=861415e3" width="165" alt="sherlock: 1 open"></picture></a>
 <a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:ranaroussi%2Fyfinance&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/ranaroussi-yfinance-dark.svg?v=4ee97343"><img src="assets/orgs/ranaroussi-yfinance-light.svg?v=3fe31177" width="165" alt="yfinance: 1 open"></picture></a>
 <a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:goreleaser%2Fgoreleaser&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/goreleaser-goreleaser-dark.svg?v=78bc58f3"><img src="assets/orgs/goreleaser-goreleaser-light.svg?v=0e9f87b9" width="165" alt="goreleaser: 1 closed"></picture></a>
+<a href="https://github.com/search?q=is:pr%20author:sahil-talsaniya%20repo:sqlfluff%2Fsqlfluff&type=pullrequests"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/orgs/sqlfluff-sqlfluff-dark.svg?v=c4c67c9e"><img src="assets/orgs/sqlfluff-sqlfluff-light.svg?v=721f754a" width="165" alt="sqlfluff: 1 closed"></picture></a>
 
 <!-- profile:end -->
